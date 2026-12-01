@@ -1,43 +1,103 @@
 
+
 import re
 import io
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import requests
 import pdfplumber
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
+
+# ============================================================
+# НАСТРОЙКИ
+# ============================================================
 
 BASE_URL = "https://phtt.ru"
 SCHEDULE_PAGE = f"{BASE_URL}/raspisanie_zanyatiy/"
 
-# ВРЕМЕННАЯ ТЕСТОВАЯ ГРУППА
-GROUP_CODE = "ИС-23-2"
-GROUP_NAME = "ИС-23-2"
+# Основная группа
+GROUP_CODE = "ИС-23-4"
+GROUP_NAME = "ИС-23-4 / ИС-23-4К"
+
+# Для тестирования другой группы достаточно изменить две строки:
+# GROUP_CODE = "ИС-23-2"
+# GROUP_NAME = "ИС-23-2"
+
+OUTPUT_FILE = "schedule.json"
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+    "User-Agent": (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+        "Version/17.0 Mobile/15E148 Safari/604.1"
+    )
 }
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(message)s"
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    datefmt="%H:%M:%S"
 )
 
 log = logging.getLogger(__name__)
 
 
+# ============================================================
+# HTTP-СЕССИЯ
+# ============================================================
+
+def create_session():
+    session = requests.Session()
+
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"]
+    )
+
+    adapter = HTTPAdapter(max_retries=retry)
+
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
+    session.headers.update(HEADERS)
+
+    return session
+
+
+session = create_session()
+
+
+# ============================================================
+# ОБРАБОТКА ТЕКСТА
+# ============================================================
+
 def clean(text):
-    if not text:
+    """Удаляет лишние пробелы и переносы строк."""
+
+    if text is None:
         return ""
 
-    return re.sub(r"\s+", " ", str(text)).strip()
+    text = str(text)
+
+    text = text.replace("\xa0", " ")
+    text = text.replace("\u200b", "")
+
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def normalize(text):
+    """Оставляет только русские буквы и цифры."""
+
     return re.sub(
         r"[^А-ЯЁ0-9]",
         "",
@@ -45,36 +105,67 @@ def normalize(text):
     )
 
 
+# ============================================================
+# ИСПРАВЛЕНИЕ ФАМИЛИЙ
+# ============================================================
+
 def fix_teacher_name(text):
     """
-    Исправляет разрывы фамилий перед инициалами.
+    Исправляет разрывы внутри фамилий преподавателей.
 
-    Рамаза нова РА -> Рамазанова РА
-    Афанас ьева АВ -> Афанасьева АВ
+    Примеры:
 
-    Названия предметов не затрагиваются.
+    Рамаза нова РА  -> Рамазанова РА
+    Афанас ьева АВ  -> Афанасьева АВ
+    Юшков а ЕВ      -> Юшкова ЕВ
+
+    Изменяется только окончание ячейки,
+    где после фамилии указаны инициалы.
     """
 
     text = clean(text)
 
     pattern = (
-        r"(?<![А-ЯЁа-яё])"
-        r"([А-ЯЁа-яё]{6})\s+"
-        r"([а-яё]{2,})\s+"
-        r"([А-ЯЁ]{1,3})$"
+        r"(?<!\S)"
+        r"([А-ЯЁа-яё-]{4,})\s+"
+        r"([а-яё]{1,6})\s+"
+        r"((?:[А-ЯЁ]\.?\s*){2,3})$"
     )
+
+    def replace(match):
+        surname = (
+            match.group(1) +
+            match.group(2)
+        )
+
+        initials = re.sub(
+            r"\s+",
+            "",
+            match.group(3)
+        )
+
+        return surname + " " + initials
 
     return re.sub(
         pattern,
-        lambda m: m.group(1) + m.group(2) + " " + m.group(3),
+        replace,
         text
     )
 
 
+# ============================================================
+# ПОЛУЧЕНИЕ РАСПИСАНИЯ С САЙТА
+# ============================================================
+
 def get_first_corpus_links(soup):
+    """Находит PDF первого корпуса."""
+
     heading = None
 
-    for tag in soup.find_all(["h1", "h2", "h3", "h4"]):
+    for tag in soup.find_all([
+        "h1", "h2", "h3", "h4"
+    ]):
+
         if normalize(tag.get_text()) == "1КОРПУС":
             heading = tag
             break
@@ -86,10 +177,12 @@ def get_first_corpus_links(soup):
 
     links = []
 
-    for tag in heading.find_all_next(
-        ["a", "h1", "h2", "h3", "h4"]
-    ):
+    for tag in heading.find_all_next([
+        "a", "h1", "h2", "h3", "h4"
+    ]):
+
         if tag.name in ["h1", "h2", "h3", "h4"]:
+
             if normalize(tag.get_text()) in [
                 "2КОРПУС",
                 "3КОРПУС"
@@ -113,7 +206,10 @@ def get_first_corpus_links(soup):
         if not match:
             continue
 
-        day, month = map(int, match.groups())
+        day, month = map(
+            int,
+            match.groups()
+        )
 
         try:
             date = datetime(
@@ -121,6 +217,7 @@ def get_first_corpus_links(soup):
                 month,
                 day
             )
+
         except ValueError:
             continue
 
@@ -134,13 +231,22 @@ def get_first_corpus_links(soup):
             "PDF первого корпуса не найдены"
         )
 
-    return links
+    # Убираем повторяющиеся ссылки.
+    unique = {}
+
+    for item in links:
+        unique[item["url"]] = item
+
+    return list(unique.values())
 
 
 def get_latest_pdf():
-    response = requests.get(
+    """Находит последнее опубликованное расписание."""
+
+    log.info("Открываем страницу расписания...")
+
+    response = session.get(
         SCHEDULE_PAGE,
-        headers=HEADERS,
         timeout=30
     )
 
@@ -161,136 +267,239 @@ def get_latest_pdf():
     latest = links[0]
 
     log.info(
-        f"Найден PDF: {latest['date']:%d.%m.%Y}"
+        f"Найдено PDF: {latest['date']:%d.%m.%Y}"
     )
 
-    log.info(latest["url"])
+    log.info(
+        f"Ссылка: {latest['url']}"
+    )
 
     return latest["date"], latest["url"]
 
 
-def find_group_column(table):
-    target = normalize(GROUP_CODE)
+# ============================================================
+# СКАЧИВАНИЕ PDF
+# ============================================================
 
-    for row_index, row in enumerate(table):
-        for column_index, cell in enumerate(row):
+def download_pdf(url):
+    """Скачивает PDF и проверяет его содержимое."""
 
-            value = normalize(cell)
+    log.info("Скачиваем PDF...")
 
-            # Проверяем нужную группу,
-            # не привязываясь к конкретному номеру.
-            if re.search(
-                re.escape(target) + r"(?:К|$|[^0-9])",
-                value
-            ):
-                return row_index, column_index
-
-    return None
-
-
-def extract_schedule(date, url):
-    response = requests.get(
+    response = session.get(
         url,
-        headers=HEADERS,
         timeout=60
     )
 
     response.raise_for_status()
 
-    entries = []
-    found_group = False
+    content = response.content
 
-    with pdfplumber.open(
-        io.BytesIO(response.content)
-    ) as pdf:
-
-        for page_number, page in enumerate(
-            pdf.pages,
-            start=1
-        ):
-
-            tables = page.extract_tables()
-
-            for table in tables:
-
-                result = find_group_column(table)
-
-                if result is None:
-                    continue
-
-                header_row, group_column = result
-                found_group = True
-
-                log.info(
-                    f"Группа {GROUP_CODE} найдена: "
-                    f"страница {page_number}"
-                )
-
-                last_period = ""
-
-                for row_index in range(
-                    header_row + 1,
-                    len(table)
-                ):
-
-                    row = table[row_index]
-
-                    if group_column >= len(row):
-                        continue
-
-                    raw_lesson = row[group_column]
-
-                    lesson = clean(raw_lesson)
-
-                    if not lesson:
-                        continue
-
-                    # Номер пары берём непосредственно
-                    # из PDF, а не рассчитываем сами.
-                    period = ""
-
-                    if row and row[0]:
-                        period = clean(row[0])
-
-                    if period:
-                        last_period = period
-                    else:
-                        period = last_period
-
-                    # Исправляем разрывы в фамилиях.
-                    lesson = fix_teacher_name(lesson)
-
-                    entries.append({
-                        "page": page_number,
-                        "row": row_index,
-                        "period": period,
-                        "lesson": lesson
-                    })
-
-    if not found_group:
+    if not content:
         raise RuntimeError(
-            f"Не удалось найти колонку {GROUP_CODE}. "
-            "Проверь структуру PDF."
+            "Скачанный PDF пустой"
         )
+
+    if not content.startswith(b"%PDF"):
+        raise RuntimeError(
+            "Сервер вернул файл, который не является PDF"
+        )
+
+    log.info(
+        f"PDF скачан: {len(content) // 1024} КБ"
+    )
+
+    return io.BytesIO(content)
+
+
+# ============================================================
+# ПОИСК НУЖНОЙ ГРУППЫ
+# ============================================================
+
+def find_group_column(table):
+    """
+    Определяет колонку нужной группы.
+
+    Поддерживает заголовки, в которых несколько
+    обозначений группы находятся в одной ячейке.
+    """
+
+    target = normalize(GROUP_CODE)
+
+    if not target:
+        return None
+
+    pattern = re.compile(
+        re.escape(target) + r"(?!\d)"
+    )
+
+    for row_index, row in enumerate(table):
+
+        for column_index, cell in enumerate(row):
+
+            value = normalize(cell)
+
+            if pattern.search(value):
+                return row_index, column_index
+
+    return None
+
+
+# ============================================================
+# ОБРАБОТКА НОМЕРА ПАРЫ
+# ============================================================
+
+def clean_period(period):
+    """
+    Сохраняет номер пары и время в исходном формате PDF.
+
+    Например:
+    IV 1430
+    V 1615
+    """
+
+    return clean(period)
+
+
+# ============================================================
+# ИЗВЛЕЧЕНИЕ ЗАНЯТИЙ
+# ============================================================
+
+def extract_table_lessons(table, page_number):
+    """Извлекает занятия из найденной таблицы."""
+
+    result = find_group_column(table)
+
+    if result is None:
+        return []
+
+    header_row, group_column = result
+
+    log.info(
+        f"Группа найдена: страница {page_number}, "
+        f"колонка {group_column + 1}"
+    )
+
+    entries = []
+    last_period = ""
+
+    for row_index in range(
+        header_row + 1,
+        len(table)
+    ):
+
+        row = table[row_index]
+
+        if group_column >= len(row):
+            continue
+
+        # Получаем номер пары.
+        raw_period = ""
+
+        if row and row[0]:
+            raw_period = clean_period(row[0])
+
+        if raw_period:
+            last_period = raw_period
+
+        period = raw_period or last_period
+
+        # Получаем предмет и преподавателя.
+        raw_lesson = row[group_column]
+
+        lesson = clean(raw_lesson)
+
+        if not lesson:
+            continue
+
+        # Исправляем разрывы фамилий.
+        lesson = fix_teacher_name(lesson)
+
+        entries.append({
+            "page": page_number,
+            "row": row_index,
+            "period": period,
+            "lesson": lesson
+        })
+
+    return entries
+
+
+# ============================================================
+# УДАЛЕНИЕ ДУБЛИКАТОВ
+# ============================================================
+
+def remove_duplicates(entries):
+    """Удаляет полностью одинаковые записи."""
+
+    result = []
+    seen = set()
+
+    for entry in entries:
+
+        key = (
+            entry["page"],
+            entry["period"],
+            normalize(entry["lesson"])
+        )
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        result.append(entry)
+
+    return result
+
+
+# ============================================================
+# ПРОВЕРКА РЕЗУЛЬТАТА
+# ============================================================
+
+def validate_schedule(entries):
+    """Проверяет, что извлечённые данные не пустые."""
 
     if not entries:
         raise RuntimeError(
-            "Колонка найдена, но занятия не извлечены"
+            "Расписание пустое. "
+            "Проверь PDF и структуру таблицы."
         )
+
+    for entry in entries:
+
+        if not entry["lesson"]:
+            raise RuntimeError(
+                "Обнаружена пустая запись"
+            )
+
+    log.info(
+        f"Проверка пройдена: {len(entries)} записей"
+    )
+
+
+# ============================================================
+# СОХРАНЕНИЕ JSON
+# ============================================================
+
+def save_schedule(date, url, entries):
+    """Сохраняет расписание в schedule.json."""
 
     result = {
         "group": GROUP_NAME,
         "date": date.strftime("%Y-%m-%d"),
         "source": url,
-        "updated_at": datetime.utcnow().isoformat(),
+        "updated_at": datetime.now(
+            timezone.utc
+        ).isoformat(),
         "lessons": entries
     }
 
     with open(
-        "schedule.json",
+        OUTPUT_FILE,
         "w",
         encoding="utf-8"
     ) as file:
+
         json.dump(
             result,
             file,
@@ -299,30 +508,132 @@ def extract_schedule(date, url):
         )
 
     log.info(
-        f"Извлечено строк: {len(entries)}"
+        f"Файл {OUTPUT_FILE} успешно сохранён"
     )
 
-    log.info("Результат:")
 
-    for entry in entries:
+# ============================================================
+# ОСНОВНАЯ ОБРАБОТКА
+# ============================================================
+
+def extract_schedule(date, url):
+    """Полный цикл обработки PDF."""
+
+    pdf_data = download_pdf(url)
+
+    entries = []
+    found_group = False
+
+    log.info("Начинаем обработку PDF...")
+
+    with pdfplumber.open(pdf_data) as pdf:
+
         log.info(
-            f"{entry['period']} | {entry['lesson']}"
+            f"Количество страниц: {len(pdf.pages)}"
         )
 
-    log.info("schedule.json успешно создан")
+        for page_number, page in enumerate(
+            pdf.pages,
+            start=1
+        ):
 
+            log.info(
+                f"Обрабатываем страницу {page_number}..."
+            )
+
+            tables = page.extract_tables()
+
+            if not tables:
+                continue
+
+            for table in tables:
+
+                result = find_group_column(table)
+
+                if result is None:
+                    continue
+
+                found_group = True
+
+                extracted = extract_table_lessons(
+                    table,
+                    page_number
+                )
+
+                entries.extend(extracted)
+
+    if not found_group:
+        raise RuntimeError(
+            f"Группа {GROUP_CODE} не найдена в PDF. "
+            "Проверь название группы и структуру таблицы."
+        )
+
+    log.info(
+        f"Всего извлечено строк до проверки: {len(entries)}"
+    )
+
+    entries = remove_duplicates(entries)
+
+    validate_schedule(entries)
+
+    # Выводим результат в лог GitHub Actions.
+    log.info("=" * 45)
+    log.info(f"РАСПИСАНИЕ: {GROUP_NAME}")
+    log.info(f"ДАТА: {date:%d.%m.%Y}")
+    log.info("=" * 45)
+
+    for entry in entries:
+
+        log.info(
+            f"Страница {entry['page']} | "
+            f"Пара: {entry['period']} | "
+            f"{entry['lesson']}"
+        )
+
+    log.info("=" * 45)
+
+    save_schedule(
+        date,
+        url,
+        entries
+    )
+
+
+# ============================================================
+# ЗАПУСК
+# ============================================================
 
 def main():
-    log.info("Проверка расписания ПХТТ")
-    log.info(f"Тестовая группа: {GROUP_CODE}")
 
-    date, url = get_latest_pdf()
+    log.info("=" * 45)
+    log.info("АВТОМАТИЧЕСКОЕ РАСПИСАНИЕ ПХТТ")
+    log.info(f"Целевая группа: {GROUP_NAME}")
+    log.info("=" * 45)
 
-    extract_schedule(date, url)
+    try:
 
-    log.info("Обработка завершена успешно!")
+        date, url = get_latest_pdf()
+
+        extract_schedule(
+            date,
+            url
+        )
+
+        log.info("=" * 45)
+        log.info("ОБРАБОТКА ЗАВЕРШЕНА УСПЕШНО")
+        log.info("=" * 45)
+
+    except Exception:
+
+        log.exception(
+            "ОШИБКА ПРИ ОБРАБОТКЕ РАСПИСАНИЯ"
+        )
+
+        raise
+
+    finally:
+        session.close()
 
 
 if __name__ == "__main__":
     main()
-
