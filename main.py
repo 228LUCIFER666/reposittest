@@ -10,10 +10,13 @@ import requests
 import pdfplumber
 from bs4 import BeautifulSoup
 
+
 BASE_URL = "https://phtt.ru"
 SCHEDULE_PAGE = f"{BASE_URL}/raspisanie_zanyatiy/"
 
-GROUP_NAME = "ИС-23-4 / ИС-23-4К"
+# ВРЕМЕННАЯ ТЕСТОВАЯ ГРУППА
+GROUP_CODE = "ИС-23-2"
+GROUP_NAME = "ИС-23-2"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
@@ -39,6 +42,32 @@ def normalize(text):
         r"[^А-ЯЁ0-9]",
         "",
         clean(text).upper()
+    )
+
+
+def fix_teacher_name(text):
+    """
+    Исправляет разрывы фамилий перед инициалами.
+
+    Рамаза нова РА -> Рамазанова РА
+    Афанас ьева АВ -> Афанасьева АВ
+
+    Названия предметов не затрагиваются.
+    """
+
+    text = clean(text)
+
+    pattern = (
+        r"(?<![А-ЯЁа-яё])"
+        r"([А-ЯЁа-яё]{6})\s+"
+        r"([а-яё]{2,})\s+"
+        r"([А-ЯЁ]{1,3})$"
+    )
+
+    return re.sub(
+        pattern,
+        lambda m: m.group(1) + m.group(2) + " " + m.group(3),
+        text
     )
 
 
@@ -141,15 +170,18 @@ def get_latest_pdf():
 
 
 def find_group_column(table):
+    target = normalize(GROUP_CODE)
+
     for row_index, row in enumerate(table):
         for column_index, cell in enumerate(row):
+
             value = normalize(cell)
 
-            # Обе надписи должны находиться
-            # в одной колонке заголовка.
-            if (
-                "ИС234" in value
-                and "ИС234К" in value
+            # Проверяем нужную группу,
+            # не привязываясь к конкретному номеру.
+            if re.search(
+                re.escape(target) + r"(?:К|$|[^0-9])",
+                value
             ):
                 return row_index, column_index
 
@@ -190,8 +222,11 @@ def extract_schedule(date, url):
                 found_group = True
 
                 log.info(
-                    f"Группа найдена: страница {page_number}"
+                    f"Группа {GROUP_CODE} найдена: "
+                    f"страница {page_number}"
                 )
+
+                last_period = ""
 
                 for row_index in range(
                     header_row + 1,
@@ -203,17 +238,27 @@ def extract_schedule(date, url):
                     if group_column >= len(row):
                         continue
 
-                    lesson = clean(
-                        row[group_column]
-                    )
+                    raw_lesson = row[group_column]
+
+                    lesson = clean(raw_lesson)
 
                     if not lesson:
                         continue
 
+                    # Номер пары берём непосредственно
+                    # из PDF, а не рассчитываем сами.
                     period = ""
 
                     if row and row[0]:
                         period = clean(row[0])
+
+                    if period:
+                        last_period = period
+                    else:
+                        period = last_period
+
+                    # Исправляем разрывы в фамилиях.
+                    lesson = fix_teacher_name(lesson)
 
                     entries.append({
                         "page": page_number,
@@ -224,7 +269,7 @@ def extract_schedule(date, url):
 
     if not found_group:
         raise RuntimeError(
-            "Не удалось определить колонку ИС-23-4. "
+            f"Не удалось найти колонку {GROUP_CODE}. "
             "Проверь структуру PDF."
         )
 
@@ -257,11 +302,19 @@ def extract_schedule(date, url):
         f"Извлечено строк: {len(entries)}"
     )
 
+    log.info("Результат:")
+
+    for entry in entries:
+        log.info(
+            f"{entry['period']} | {entry['lesson']}"
+        )
+
     log.info("schedule.json успешно создан")
 
 
 def main():
     log.info("Проверка расписания ПХТТ")
+    log.info(f"Тестовая группа: {GROUP_CODE}")
 
     date, url = get_latest_pdf()
 
@@ -272,3 +325,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
