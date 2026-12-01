@@ -32,7 +32,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add schedule.json
+          git add schedule_23-2.json schedule_23-4.json
           git diff --cached --quiet || (
             git commit -m "Update schedule" &&
             git push
