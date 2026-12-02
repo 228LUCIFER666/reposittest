@@ -1,26 +1,20 @@
 {
   "group": "ИС-23-2",
-  "date": "2026-12-02",
-  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/02.12.pdf",
-  "updated_at": "2026-12-01T08:56:14.740831+00:00",
+  "date": "2026-12-03",
+  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/03.12.pdf",
+  "updated_at": "2026-12-02T06:27:12.909726+00:00",
   "lessons": [
-    {
-      "page": 1,
-      "row": 2,
-      "period": "I 830",
-      "lesson": "Ин язык в ПД Рамазанова РА"
-    },
-    {
-      "page": 1,
-      "row": 3,
-      "period": "II 1035",
-      "lesson": "МДК 11.01 Лаврентьева ЭН"
-    },
     {
       "page": 1,
       "row": 4,
       "period": "III 1240",
-      "lesson": "Менед жмент Колегова АС"
+      "lesson": "Физичес кая культур а Шарапов АА"
+    },
+    {
+      "page": 1,
+      "row": 5,
+      "period": "IV 1430",
+      "lesson": "МДК 11.01 Лаврентьева ЭН"
     }
   ]
 }
