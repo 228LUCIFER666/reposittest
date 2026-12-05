@@ -1,8 +1,8 @@
 {
   "group": "ИС-23-2",
-  "date": "2026-12-04",
-  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/04.12.pdf",
-  "updated_at": "2026-12-04T15:40:58.921287+00:00",
+  "date": "2026-12-05",
+  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/05.12(1).pdf",
+  "updated_at": "2026-12-05T08:53:52.733154+00:00",
   "lessons": [
     {
       "page": 1,
@@ -15,6 +15,12 @@
       "row": 3,
       "period": "II 1035",
       "lesson": "МДК 01.01 Токарева ПН"
+    },
+    {
+      "page": 1,
+      "row": 4,
+      "period": "III 1240",
+      "lesson": "МДК 11.02 Гилева МА"
     }
   ]
 }
