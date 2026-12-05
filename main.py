@@ -73,7 +73,6 @@ def create_session():
 
     session.mount("https://", adapter)
     session.mount("http://", adapter)
-
     session.headers.update(HEADERS)
 
     return session
@@ -114,37 +113,61 @@ def normalize(text):
 # ИСПРАВЛЕНИЕ ФАМИЛИЙ
 # ============================================================
 
-def fix_teacher_name(text): """ Универсальное исправление разорванных фамилий. Без базы фамилий. """
-text = clean(text)
+def fix_teacher_name(text):
+    """
+    Универсальное исправление разорванных фамилий.
 
-pattern = re.compile(
-    r"(?<!\S)"
-    r"([А-ЯЁа-яё-]{3,})\s+"
-    r"([а-яё]{1,10})\s+"
-    r"((?:[А-ЯЁ]\.?\s*){2,3})"
-    r"\s*$"
-)
+    Не использует словарь фамилий.
 
-def fix_part(part):
-    def replace(match):
-        surname = match.group(1) + match.group(2)
+    Примеры:
+    Рамаза нова РА -> Рамазанова РА
+    Афанас ьева АВ -> Афанасьева АВ
+    Юшков а ЕВ -> Юшкова ЕВ
+    Волков а АС -> Волкова АС
+    Чер епанова ТД -> Черепанова ТД
 
-        initials = re.sub(
-            r"\s+",
-            "",
-            match.group(3)
+    Поддерживает несколько преподавателей через /.
+    """
+
+    text = clean(text)
+
+    # Ищем разорванную фамилию перед инициалами.
+    pattern = re.compile(
+        r"(?<!\S)"
+        r"([А-ЯЁа-яё-]{3,})\s+"
+        r"([а-яё]{1,10})\s+"
+        r"((?:[А-ЯЁ]\.?\s*){2,3})"
+        r"\s*$"
+    )
+
+    def fix_part(part):
+
+        def replace(match):
+            surname = (
+                match.group(1) +
+                match.group(2)
+            )
+
+            initials = re.sub(
+                r"\s+",
+                "",
+                match.group(3)
+            )
+
+            return surname + " " + initials
+
+        return pattern.sub(
+            replace,
+            part
         )
 
-        return surname + " " + initials
+    # Обрабатываем каждого преподавателя отдельно.
+    parts = text.split("/")
 
-    return pattern.sub(replace, part)
-
-parts = text.split("/")
-
-parts = [
-    fix_part(part)
-    for part in parts
-]
+    parts = [
+        fix_part(part)
+        for part in parts
+    ]
 
     return "/".join(parts)
 
@@ -213,7 +236,6 @@ def get_first_corpus_links(soup):
                 month,
                 day
             )
-
         except ValueError:
             continue
 
