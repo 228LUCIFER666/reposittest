@@ -1,4 +1,5 @@
 
+
 import re
 import io
 import json
@@ -20,7 +21,6 @@ from urllib3.util.retry import Retry
 BASE_URL = "https://phtt.ru"
 SCHEDULE_PAGE = f"{BASE_URL}/raspisanie_zanyatiy/"
 
-# Группы и названия выходных файлов
 GROUPS = [
     {
         "code": "ИС-23-2",
@@ -86,13 +86,10 @@ session = create_session()
 # ============================================================
 
 def clean(text):
-    """Удаляет лишние пробелы и переносы строк."""
-
     if text is None:
         return ""
 
     text = str(text)
-
     text = text.replace("\xa0", " ")
     text = text.replace("\u200b", "")
 
@@ -100,8 +97,6 @@ def clean(text):
 
 
 def normalize(text):
-    """Оставляет только русские буквы и цифры."""
-
     return re.sub(
         r"[^А-ЯЁ0-9]",
         "",
@@ -115,23 +110,17 @@ def normalize(text):
 
 def fix_teacher_name(text):
     """
-    Универсальное исправление разорванных фамилий.
+    Исправляет разрывы фамилий без словаря.
 
-    Не использует словарь фамилий.
-
-    Примеры:
-    Рамаза нова РА -> Рамазанова РА
-    Афанас ьева АВ -> Афанасьева АВ
-    Юшков а ЕВ -> Юшкова ЕВ
     Волков а АС -> Волкова АС
     Чер епанова ТД -> Черепанова ТД
+    Рамаза нова РА -> Рамазанова РА
 
     Поддерживает несколько преподавателей через /.
     """
 
     text = clean(text)
 
-    # Ищем разорванную фамилию перед инициалами.
     pattern = re.compile(
         r"(?<!\S)"
         r"([А-ЯЁа-яё-]{3,})\s+"
@@ -143,10 +132,7 @@ def fix_teacher_name(text):
     def fix_part(part):
 
         def replace(match):
-            surname = (
-                match.group(1) +
-                match.group(2)
-            )
+            surname = match.group(1) + match.group(2)
 
             initials = re.sub(
                 r"\s+",
@@ -156,12 +142,8 @@ def fix_teacher_name(text):
 
             return surname + " " + initials
 
-        return pattern.sub(
-            replace,
-            part
-        )
+        return pattern.sub(replace, part)
 
-    # Обрабатываем каждого преподавателя отдельно.
     parts = text.split("/")
 
     parts = [
@@ -173,7 +155,7 @@ def fix_teacher_name(text):
 
 
 # ============================================================
-# ПОЛУЧЕНИЕ РАСПИСАНИЙ С САЙТА
+# ПОЛУЧЕНИЕ ССЫЛОК НА РАСПИСАНИЯ
 # ============================================================
 
 def get_first_corpus_links(soup):
@@ -225,10 +207,7 @@ def get_first_corpus_links(soup):
         if not match:
             continue
 
-        day, month = map(
-            int,
-            match.groups()
-        )
+        day, month = map(int, match.groups())
 
         try:
             date = datetime(
@@ -249,7 +228,6 @@ def get_first_corpus_links(soup):
             "PDF первого корпуса не найдены"
         )
 
-    # Убираем повторяющиеся ссылки
     unique = {}
 
     for item in links:
@@ -258,8 +236,8 @@ def get_first_corpus_links(soup):
     return list(unique.values())
 
 
-def get_latest_pdfs():
-    """Находит два последних опубликованных расписания."""
+def get_schedule_links():
+    """Получает все найденные ссылки и сортирует по дате."""
 
     log.info("Открываем страницу расписания...")
 
@@ -277,37 +255,19 @@ def get_latest_pdfs():
 
     links = get_first_corpus_links(soup)
 
-    # Сортируем по дате от новой к старой
     links.sort(
         key=lambda item: item["date"],
         reverse=True
     )
 
-    if len(links) < 2:
-        raise RuntimeError(
-            f"Найдено только {len(links)} расписание. "
-            "Для работы нужны два PDF. "
-            "Существующие JSON-файлы не будут изменены."
-        )
+    log.info(f"Найдено ссылок на PDF: {len(links)}")
 
-    selected = links[:2]
-
-    log.info("=" * 45)
-    log.info("НАЙДЕНЫ ДВА ПОСЛЕДНИХ РАСПИСАНИЯ")
-    log.info("=" * 45)
-
-    for index, item in enumerate(selected, start=1):
-
+    for item in links:
         log.info(
-            f"Расписание №{index}: "
-            f"{item['date']:%d.%m.%Y}"
+            f"{item['date']:%d.%m.%Y} — {item['url']}"
         )
 
-        log.info(
-            f"Ссылка: {item['url']}"
-        )
-
-    return selected
+    return links
 
 
 # ============================================================
@@ -315,34 +275,47 @@ def get_latest_pdfs():
 # ============================================================
 
 def download_pdf(url):
-    """Скачивает и проверяет PDF."""
+    """Скачивает PDF. При 404 возвращает None."""
 
-    log.info("Скачиваем PDF...")
+    log.info(f"Пробуем скачать: {url}")
 
-    response = session.get(
-        url,
-        timeout=60
-    )
-
-    response.raise_for_status()
-
-    content = response.content
-
-    if not content:
-        raise RuntimeError(
-            "Скачанный PDF пустой"
+    try:
+        response = session.get(
+            url,
+            timeout=60
         )
 
-    if not content.startswith(b"%PDF"):
-        raise RuntimeError(
-            "Сервер вернул файл, который не является PDF"
+        if response.status_code == 404:
+            log.warning(
+                f"PDF пока недоступен (404): {url}"
+            )
+            return None
+
+        response.raise_for_status()
+
+        content = response.content
+
+        if not content:
+            log.warning("Получен пустой файл")
+            return None
+
+        if not content.startswith(b"%PDF"):
+            log.warning(
+                "Сервер вернул файл, который не является PDF"
+            )
+            return None
+
+        log.info(
+            f"PDF скачан: {len(content) // 1024} КБ"
         )
 
-    log.info(
-        f"PDF скачан: {len(content) // 1024} КБ"
-    )
+        return content
 
-    return content
+    except requests.RequestException as error:
+        log.warning(
+            f"Не удалось скачать PDF: {error}"
+        )
+        return None
 
 
 # ============================================================
@@ -350,12 +323,7 @@ def download_pdf(url):
 # ============================================================
 
 def find_group_column(table, group_code):
-    """
-    Определяет колонку указанной группы.
-
-    Поддерживает заголовки, в которых несколько
-    обозначений группы находятся в одной ячейке.
-    """
+    """Определяет колонку указанной группы."""
 
     target = normalize(group_code)
 
@@ -383,8 +351,6 @@ def find_group_column(table, group_code):
 # ============================================================
 
 def clean_period(period):
-    """Сохраняет номер пары и время в исходном формате PDF."""
-
     return clean(period)
 
 
@@ -393,7 +359,6 @@ def clean_period(period):
 # ============================================================
 
 def extract_table_lessons(table, page_number, group_code):
-    """Извлекает занятия для конкретной группы."""
 
     result = find_group_column(
         table,
@@ -434,9 +399,7 @@ def extract_table_lessons(table, page_number, group_code):
 
         period = raw_period or last_period
 
-        raw_lesson = row[group_column]
-
-        lesson = clean(raw_lesson)
+        lesson = clean(row[group_column])
 
         if not lesson:
             continue
@@ -458,7 +421,6 @@ def extract_table_lessons(table, page_number, group_code):
 # ============================================================
 
 def remove_duplicates(entries):
-    """Удаляет полностью одинаковые записи."""
 
     result = []
     seen = set()
@@ -485,12 +447,10 @@ def remove_duplicates(entries):
 # ============================================================
 
 def validate_schedule(entries, group_name):
-    """Проверяет, что расписание не пустое."""
 
     if not entries:
         raise RuntimeError(
-            f"Расписание группы {group_name} пустое. "
-            "Проверь PDF и структуру таблицы."
+            f"Расписание группы {group_name} пустое"
         )
 
     for entry in entries:
@@ -508,11 +468,95 @@ def validate_schedule(entries, group_name):
 
 
 # ============================================================
+# ОБРАБОТКА ОДНОГО PDF ДЛЯ ОБЕИХ ГРУПП
+# ============================================================
+
+def process_pdf(pdf_data, date, url):
+    """
+    Обрабатывает один PDF для обеих групп.
+
+    Если хотя бы одна группа не прошла проверку,
+    PDF не обновляет ни один JSON.
+    """
+
+    prepared = {}
+
+    with pdfplumber.open(io.BytesIO(pdf_data)) as pdf:
+
+        log.info(
+            f"Количество страниц PDF: {len(pdf.pages)}"
+        )
+
+        for group in GROUPS:
+
+            group_code = group["code"]
+            group_name = group["name"]
+
+            entries = []
+            found_group = False
+
+            log.info("=" * 45)
+            log.info(f"ОБРАБОТКА ГРУППЫ: {group_name}")
+            log.info("=" * 45)
+
+            for page_number, page in enumerate(
+                pdf.pages,
+                start=1
+            ):
+
+                tables = page.extract_tables()
+
+                if not tables:
+                    continue
+
+                for table in tables:
+
+                    result = find_group_column(
+                        table,
+                        group_code
+                    )
+
+                    if result is None:
+                        continue
+
+                    found_group = True
+
+                    extracted = extract_table_lessons(
+                        table,
+                        page_number,
+                        group_code
+                    )
+
+                    entries.extend(extracted)
+
+            if not found_group:
+                raise RuntimeError(
+                    f"Группа {group_code} не найдена в PDF"
+                )
+
+            entries = remove_duplicates(entries)
+
+            validate_schedule(
+                entries,
+                group_name
+            )
+
+            prepared[group_code] = {
+                "date": date,
+                "url": url,
+                "entries": entries,
+                "group": group
+            }
+
+    # Обе группы успешно обработаны.
+    return prepared
+
+
+# ============================================================
 # СОХРАНЕНИЕ JSON
 # ============================================================
 
 def save_schedule(date, url, entries, group, output_file):
-    """Сохраняет расписание конкретной группы."""
 
     result = {
         "group": group["name"],
@@ -543,119 +587,37 @@ def save_schedule(date, url, entries, group, output_file):
 
 
 # ============================================================
-# ОБРАБОТКА ОДНОЙ ГРУППЫ
+# СОХРАНЕНИЕ РЕЗУЛЬТАТА ОДНОГО PDF
 # ============================================================
 
-def extract_schedule(
-    pdf_data,
-    date,
-    url,
-    group,
-    schedule_number
-):
-    """Извлекает и сохраняет расписание одной группы."""
-
-    group_code = group["code"]
-    group_name = group["name"]
-
-    if schedule_number == 1:
-        output_file = group["output"]
-    else:
-        output_file = group["output_second"]
+def save_pdf_result(prepared, schedule_number):
+    """
+    Сохраняет пару JSON только после успешной обработки
+    обеих групп одного PDF.
+    """
 
     log.info("=" * 45)
     log.info(
-        f"ОБРАБОТКА ГРУППЫ: {group_name}"
-    )
-    log.info(
-        f"РАСПИСАНИЕ №{schedule_number}"
+        f"СОХРАНЕНИЕ РАСПИСАНИЯ №{schedule_number}"
     )
     log.info("=" * 45)
 
-    entries = []
-    found_group = False
+    for group in GROUPS:
 
-    with pdfplumber.open(io.BytesIO(pdf_data)) as pdf:
+        item = prepared[group["code"]]
 
-        log.info(
-            f"Количество страниц: {len(pdf.pages)}"
+        if schedule_number == 1:
+            output_file = group["output"]
+        else:
+            output_file = group["output_second"]
+
+        save_schedule(
+            item["date"],
+            item["url"],
+            item["entries"],
+            group,
+            output_file
         )
-
-        for page_number, page in enumerate(
-            pdf.pages,
-            start=1
-        ):
-
-            log.info(
-                f"Группа {group_code}: "
-                f"обрабатываем страницу {page_number}..."
-            )
-
-            tables = page.extract_tables()
-
-            if not tables:
-                continue
-
-            for table in tables:
-
-                result = find_group_column(
-                    table,
-                    group_code
-                )
-
-                if result is None:
-                    continue
-
-                found_group = True
-
-                extracted = extract_table_lessons(
-                    table,
-                    page_number,
-                    group_code
-                )
-
-                entries.extend(extracted)
-
-    if not found_group:
-        raise RuntimeError(
-            f"Группа {group_code} не найдена в PDF. "
-            "Проверь название группы и структуру таблицы."
-        )
-
-    log.info(
-        f"Всего извлечено строк до проверки: "
-        f"{len(entries)}"
-    )
-
-    entries = remove_duplicates(entries)
-
-    validate_schedule(
-        entries,
-        group_name
-    )
-
-    log.info("=" * 45)
-    log.info(f"РАСПИСАНИЕ: {group_name}")
-    log.info(f"ДАТА: {date:%d.%m.%Y}")
-    log.info("=" * 45)
-
-    for entry in entries:
-
-        log.info(
-            f"Страница {entry['page']} | "
-            f"Пара: {entry['period']} | "
-            f"{entry['lesson']}"
-        )
-
-    log.info("=" * 45)
-
-    save_schedule(
-        date,
-        url,
-        entries,
-        group,
-        output_file
-    )
 
 
 # ============================================================
@@ -667,160 +629,97 @@ def main():
     log.info("=" * 45)
     log.info("АВТОМАТИЧЕСКОЕ РАСПИСАНИЕ ПХТТ")
     log.info("Групп для обработки: 2")
-    log.info("PDF для обработки: 2")
+    log.info("Максимум PDF: 2")
     log.info("Всего JSON-файлов: 4")
     log.info("=" * 45)
 
     try:
 
-        # Получаем два последних расписания.
-        schedules = get_latest_pdfs()
+        links = get_schedule_links()
 
-        downloaded_schedules = []
+        successful_schedules = 0
 
-        # Скачиваем оба PDF.
-        for schedule_number, schedule in enumerate(
-            schedules,
-            start=1
-        ):
+        for link in links:
 
-            date = schedule["date"]
-            url = schedule["url"]
+            # Нам нужны максимум два успешных PDF.
+            if successful_schedules >= 2:
+                break
+
+            date = link["date"]
+            url = link["url"]
 
             log.info("=" * 45)
             log.info(
-                f"СКАЧИВАНИЕ РАСПИСАНИЯ №{schedule_number}"
+                f"ПРОВЕРКА РАСПИСАНИЯ {date:%d.%m.%Y}"
             )
             log.info("=" * 45)
 
             pdf_data = download_pdf(url)
 
-            downloaded_schedules.append({
-                "number": schedule_number,
-                "date": date,
-                "url": url,
-                "data": pdf_data
-            })
+            if pdf_data is None:
+                log.warning(
+                    "PDF пропущен. Переходим к следующей ссылке."
+                )
+                continue
 
-        # Сначала обрабатываем все расписания в памяти.
-        # Файлы сохраняем только после успешной проверки всех четырёх.
-        prepared_schedules = []
+            try:
 
-        for schedule in downloaded_schedules:
+                prepared = process_pdf(
+                    pdf_data,
+                    date,
+                    url
+                )
 
-            schedule_number = schedule["number"]
-            date = schedule["date"]
-            url = schedule["url"]
-            pdf_data = schedule["data"]
+            except Exception as error:
 
-            log.info("=" * 45)
+                log.exception(
+                    f"Ошибка обработки PDF {date:%d.%m.%Y}: {error}"
+                )
+
+                log.warning(
+                    "Оба JSON этого PDF остаются без изменений."
+                )
+
+                continue
+
+            # Номер определяется по количеству уже успешно
+            # обработанных PDF, а не по позиции ссылки на сайте.
+            schedule_number = successful_schedules + 1
+
+            save_pdf_result(
+                prepared,
+                schedule_number
+            )
+
+            successful_schedules += 1
+
             log.info(
-                f"ОБРАБОТКА РАСПИСАНИЯ №{schedule_number}"
+                f"Расписание {date:%d.%m.%Y} успешно обработано."
             )
-            log.info(f"Дата: {date:%d.%m.%Y}")
-            log.info("=" * 45)
 
-            for group in GROUPS:
-
-                group_code = group["code"]
-                group_name = group["name"]
-
-                entries = []
-                found_group = False
-
-                with pdfplumber.open(
-                    io.BytesIO(pdf_data)
-                ) as pdf:
-
-                    log.info(
-                        f"Количество страниц: {len(pdf.pages)}"
-                    )
-
-                    for page_number, page in enumerate(
-                        pdf.pages,
-                        start=1
-                    ):
-
-                        log.info(
-                            f"Группа {group_code}: "
-                            f"обрабатываем страницу {page_number}..."
-                        )
-
-                        tables = page.extract_tables()
-
-                        if not tables:
-                            continue
-
-                        for table in tables:
-
-                            result = find_group_column(
-                                table,
-                                group_code
-                            )
-
-                            if result is None:
-                                continue
-
-                            found_group = True
-
-                            extracted = extract_table_lessons(
-                                table,
-                                page_number,
-                                group_code
-                            )
-
-                            entries.extend(extracted)
-
-                if not found_group:
-                    raise RuntimeError(
-                        f"Группа {group_code} не найдена "
-                        f"в расписании №{schedule_number}."
-                    )
-
-                entries = remove_duplicates(entries)
-
-                validate_schedule(
-                    entries,
-                    group_name
-                )
-
-                output_file = (
-                    group["output"]
-                    if schedule_number == 1
-                    else group["output_second"]
-                )
-
-                prepared_schedules.append({
-                    "date": date,
-                    "url": url,
-                    "entries": entries,
-                    "group": group,
-                    "output": output_file
-                })
-
-        # Если все четыре расписания успешно обработаны,
-        # сохраняем JSON-файлы.
-        for item in prepared_schedules:
-
-            save_schedule(
-                item["date"],
-                item["url"],
-                item["entries"],
-                item["group"],
-                item["output"]
+        if successful_schedules == 0:
+            raise RuntimeError(
+                "Не удалось обработать ни одного PDF. "
+                "Все существующие JSON сохранены без изменений."
             )
 
         log.info("=" * 45)
-        log.info("ВСЕ 4 JSON-ФАЙЛА УСПЕШНО СОЗДАНЫ")
-        log.info("=" * 45)
-
-    except Exception:
-
-        log.exception(
-            "ОШИБКА ПРИ ОБРАБОТКЕ РАСПИСАНИЯ"
+        log.info(
+            f"Успешно обработано PDF: {successful_schedules}"
         )
 
-        raise
+        if successful_schedules == 1:
+            log.info(
+                "Обновлены два основных JSON. "
+                "Вторые JSON оставлены без изменений."
+            )
+
+        elif successful_schedules == 2:
+            log.info(
+                "Обновлены все четыре JSON."
+            )
+
+        log.info("=" * 45)
 
     finally:
         session.close()
