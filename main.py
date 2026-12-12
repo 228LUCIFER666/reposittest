@@ -1,5 +1,4 @@
 
-
 import re
 import io
 import json
@@ -92,6 +91,7 @@ def clean(text):
     text = str(text)
     text = text.replace("\xa0", " ")
     text = text.replace("\u200b", "")
+    text = text.replace("\ufeff", "")
 
     return re.sub(r"\s+", " ", text).strip()
 
@@ -105,21 +105,99 @@ def normalize(text):
 
 
 # ============================================================
-# ИСПРАВЛЕНИЕ ФАМИЛИЙ
+# ВОССТАНОВЛЕНИЕ РАЗОРВАННЫХ СЛОВ
+# ============================================================
+
+def repair_split_words(text):
+    """
+    Исправляет разрывы внутри слов, появившиеся при извлечении PDF.
+
+    Примеры:
+    Консул ьтация -> Консультация
+    экзаме ну -> экзамену
+    Афанас ьева -> Афанасьева
+    Чер епанова -> Черепанова
+
+    Не использует словари предметов или фамилий.
+    """
+
+    text = clean(text)
+
+    # Слова, которые не нужно присоединять к предыдущему.
+    stop_words = {
+        "а", "и", "но", "да", "не", "ни",
+        "в", "во", "на", "за", "по", "с",
+        "со", "к", "ко", "у", "о", "об",
+        "от", "до", "из", "для", "при",
+        "под", "над", "без", "про", "же",
+        "ли", "бы"
+    }
+
+    def repair_part(part):
+        words = part.split()
+
+        if not words:
+            return part
+
+        result = []
+
+        for word in words:
+
+            # Исправление разрыва после мягкого/твёрдого знака.
+            if (
+                result
+                and word
+                and word[0] in "ьъЬЪ"
+                and re.search(r"[А-ЯЁа-яё]$", result[-1])
+            ):
+                result[-1] += word
+                continue
+
+            # Исправление короткого фрагмента в конце слова.
+            # Например: экзаме + ну = экзамену.
+            if (
+                result
+                and word.islower()
+                and len(word) <= 3
+                and word not in stop_words
+                and len(result[-1]) >= 3
+                and re.fullmatch(r"[А-ЯЁа-яё-]+", result[-1])
+            ):
+                result[-1] += word
+                continue
+
+            result.append(word)
+
+        return " ".join(result)
+
+    # Обрабатываем преподавателей по отдельности,
+    # не склеивая слова через разделитель.
+    parts = text.split("/")
+
+    parts = [
+        repair_part(part)
+        for part in parts
+    ]
+
+    return "/".join(parts)
+
+
+# ============================================================
+# ИСПРАВЛЕНИЕ ФАМИЛИЙ ПРЕПОДАВАТЕЛЕЙ
 # ============================================================
 
 def fix_teacher_name(text):
     """
-    Исправляет разрывы фамилий без словаря.
+    Дополнительно исправляет разрывы фамилий перед инициалами.
 
     Волков а АС -> Волкова АС
-    Чер епанова ТД -> Черепанова ТД
     Рамаза нова РА -> Рамазанова РА
+    Чер епанова ТД -> Черепанова ТД
 
     Поддерживает несколько преподавателей через /.
     """
 
-    text = clean(text)
+    text = repair_split_words(text)
 
     pattern = re.compile(
         r"(?<!\S)"
@@ -152,6 +230,67 @@ def fix_teacher_name(text):
     ]
 
     return "/".join(parts)
+
+
+# ============================================================
+# ПОЛУЧЕНИЕ ДАТЫ ИЗ НАЗВАНИЯ PDF
+# ============================================================
+
+def parse_schedule_date(filename):
+    """
+    Получает дату из имени PDF.
+
+    Например:
+    07.12.pdf
+    05.12(1).pdf
+
+    Год выбирается автоматически из ближайших:
+    предыдущий, текущий и следующий.
+
+    Это предотвращает ошибку при переходе
+    с декабря на январь.
+    """
+
+    match = re.search(
+        r"(\d{2})\.(\d{2})",
+        filename
+    )
+
+    if not match:
+        return None
+
+    day, month = map(int, match.groups())
+
+    today = datetime.now().date()
+
+    candidates = []
+
+    for year in [
+        today.year - 1,
+        today.year,
+        today.year + 1
+    ]:
+        try:
+            candidate = datetime(
+                year,
+                month,
+                day
+            )
+
+            candidates.append(candidate)
+
+        except ValueError:
+            continue
+
+    if not candidates:
+        return None
+
+    return min(
+        candidates,
+        key=lambda item: abs(
+            (item.date() - today).days
+        )
+    )
 
 
 # ============================================================
@@ -199,23 +338,9 @@ def get_first_corpus_links(soup):
         if not filename.lower().endswith(".pdf"):
             continue
 
-        match = re.search(
-            r"(\d{2})\.(\d{2})",
-            filename
-        )
+        date = parse_schedule_date(filename)
 
-        if not match:
-            continue
-
-        day, month = map(int, match.groups())
-
-        try:
-            date = datetime(
-                datetime.now().year,
-                month,
-                day
-            )
-        except ValueError:
+        if date is None:
             continue
 
         links.append({
@@ -275,7 +400,7 @@ def get_schedule_links():
 # ============================================================
 
 def download_pdf(url):
-    """Скачивает PDF. При 404 возвращает None."""
+    """Скачивает PDF. При ошибке возвращает None."""
 
     log.info(f"Пробуем скачать: {url}")
 
@@ -404,6 +529,7 @@ def extract_table_lessons(table, page_number, group_code):
         if not lesson:
             continue
 
+        # Восстанавливаем слова и фамилии.
         lesson = fix_teacher_name(lesson)
 
         entries.append({
@@ -548,7 +674,6 @@ def process_pdf(pdf_data, date, url):
                 "group": group
             }
 
-    # Обе группы успешно обработаны.
     return prepared
 
 
@@ -682,8 +807,6 @@ def main():
 
                 continue
 
-            # Номер определяется по количеству уже успешно
-            # обработанных PDF, а не по позиции ссылки на сайте.
             schedule_number = successful_schedules + 1
 
             save_pdf_result(
@@ -727,3 +850,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
