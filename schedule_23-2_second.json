@@ -1,19 +1,19 @@
 {
   "group": "ИС-23-2",
-  "date": "2026-12-18",
-  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/18.12.pdf",
-  "updated_at": "2026-12-18T13:59:26.657474+00:00",
+  "date": "2026-12-19",
+  "source": "https://phtt.ru/files/files/%D0%A0%D0%B0%D1%81%D0%BF%D0%B8%D1%81%D0%B0%D0%BD%D0%B8%D0%B5/19.12.pdf",
+  "updated_at": "2026-12-19T07:17:21.584072+00:00",
   "lessons": [
     {
       "page": 1,
-      "row": 26,
-      "period": "VI 1800",
-      "lesson": "Консуль тация к экзамен у Лаврентьева ЭН"
+      "row": 5,
+      "period": "IV 1430",
+      "lesson": "МДК 01.01 Токарева ПН"
     },
     {
       "page": 1,
-      "row": 27,
-      "period": "VII 1935",
+      "row": 6,
+      "period": "V 1615",
       "lesson": "МДК 01.01 Токарева ПН"
     }
   ]
